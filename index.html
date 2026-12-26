@@ -1,0 +1,339 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0f766e" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#0f172a" media="(prefers-color-scheme: dark)" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="维语网聊" />
+  <meta name="description" content="离线可用的维吾尔语拼音流网聊体日常对话助手：搜中文出网聊体、破译朋友消息、积木拼句、自建词库。" />
+  <title>维语网聊小助手</title>
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png" />
+  <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <div>
+          <h1 class="brand-title">维语网聊小助手</h1>
+          <p class="brand-sub">离线 · 拼音流 · 熟人聊天</p>
+        </div>
+      </div>
+
+      <nav class="desktop-nav" aria-label="主导航">
+        <button class="nav-btn is-active" data-tab="search" type="button">查词句</button>
+        <button class="nav-btn" data-tab="builder" type="button">积木拼句</button>
+        <button class="nav-btn" data-tab="quiz" type="button">盲盒测验</button>
+        <button class="nav-btn" data-tab="custom" type="button">我的词库</button>
+      </nav>
+
+      <button id="openHelpBtn" class="icon-btn" type="button" aria-label="速懂与设置" title="速懂与设置">
+        <span aria-hidden="true">?</span>
+      </button>
+    </header>
+
+    <main class="main">
+      <!-- Tab 1: Search & Reverse Decode -->
+      <section id="tab-search" class="tab-panel is-active" aria-label="查词句">
+        <div class="search-panel">
+          <div class="search-box">
+            <input
+              id="searchInput"
+              type="search"
+              autocomplete="off"
+              autocapitalize="off"
+              spellcheck="false"
+              placeholder="搜中文（如：困觉、帅、吃货）或破译网聊（如：axpaka、kaldi）"
+            />
+            <button id="clearSearchBtn" class="clear-btn" type="button" aria-label="清空" hidden>×</button>
+          </div>
+          <div class="search-meta">
+            <span id="modeBadge" class="mode-pill">自动识别：中文 / 网聊体</span>
+            <span id="resultCount" class="count-text"></span>
+          </div>
+          <div id="categoryChips" class="chip-scroll" role="tablist" aria-label="场景分类"></div>
+        </div>
+
+        <div id="ambiguityArea"></div>
+        <div id="peelHintArea"></div>
+        <div id="phraseList" class="card-list"></div>
+      </section>
+
+      <!-- Tab 2: Lego Builder -->
+      <section id="tab-builder" class="tab-panel" aria-label="积木拼句" hidden>
+        <div class="builder-result" id="builderResultCard">
+          <div class="builder-result-top">
+            <div>
+              <div class="builder-label">拼出的网聊体（可直接发微信）</div>
+              <div id="builderChatOut" class="builder-chat">—</div>
+            </div>
+            <button id="copyBuilderBtn" class="copy-btn copy-btn-primary" type="button">复制</button>
+          </div>
+          <div id="builderHomoOut" class="card-homo"></div>
+          <div id="builderZhOut" class="builder-zh"></div>
+          <div id="builderNotes" class="builder-notes"></div>
+          <div id="builderDevOut" class="dev-line" hidden></div>
+        </div>
+
+        <div class="builder-section">
+          <div class="section-head">
+            <h2>1. 选动作</h2>
+            <button id="toggleAllVerbsBtn" class="link-btn" type="button">展开全部 40 个</button>
+          </div>
+          <div id="verbChips" class="chip-wrap"></div>
+        </div>
+
+        <div class="builder-section">
+          <div class="section-head">
+            <h2>2. 选谁</h2>
+            <button id="toggleAllPersonsBtn" class="link-btn" type="button">更多（你们/您/他们）</button>
+          </div>
+          <div id="personChips" class="chip-wrap"></div>
+        </div>
+
+        <div class="builder-section">
+          <div class="section-head">
+            <h2>3. 时间与语气</h2>
+            <label class="inline-switch">
+              <input id="includePronounChk" type="checkbox" checked />
+              <span>带上主语</span>
+            </label>
+          </div>
+          <div id="tenseChips" class="chip-wrap"></div>
+          <div class="tone-row">
+            <button class="toggle-chip" data-tone="pos" type="button">肯定</button>
+            <button class="toggle-chip" data-tone="neg" type="button">否定（不/别）</button>
+            <button class="toggle-chip" id="questionToggleBtn" type="button">疑问（…吗？）</button>
+          </div>
+        </div>
+
+        <div class="builder-section">
+          <div class="section-head">
+            <h2>4. 顺手接个宾语（可选）</h2>
+            <span class="sub-hint">自动放在动词前面</span>
+          </div>
+          <div id="objectChips" class="chip-wrap"></div>
+        </div>
+
+        <div class="builder-section">
+          <div class="section-head">
+            <h2>高频“小尾巴”速查</h2>
+          </div>
+          <div id="suffixList" class="suffix-grid"></div>
+        </div>
+      </section>
+
+      <!-- Tab 3: Daily Blind Box & Decode Quiz -->
+      <section id="tab-quiz" class="tab-panel" aria-label="盲盒测验" hidden>
+        <div class="quiz-stats" id="quizStats"></div>
+
+        <div class="quiz-card-panel">
+          <div class="section-head">
+            <h2>今日 5 词盲盒</h2>
+            <div class="daily-head-right">
+              <span id="dailyProgressText" class="count-text"></span>
+              <button id="refreshDailyBtn" class="link-btn" type="button">换一批</button>
+            </div>
+          </div>
+          <div id="dailyDoneBanner" class="daily-done-banner" hidden>今日 5 词盲盒已打卡完成！</div>
+          <div id="dailyBoxList" class="daily-list"></div>
+        </div>
+
+        <div class="quiz-card-panel">
+          <div class="section-head">
+            <h2>网聊破译小测验</h2>
+            <span id="quizScopeBadge" class="mode-pill">混合模式</span>
+          </div>
+
+          <div class="quiz-controls">
+            <div class="chip-wrap" id="quizDirChips">
+              <button class="chip is-active" data-qdir="mixed" type="button">混合出题</button>
+              <button class="chip" data-qdir="chat_to_zh" type="button">看网聊猜中文</button>
+              <button class="chip" data-qdir="zh_to_chat" type="button">看中文选网聊</button>
+            </div>
+            <div class="chip-wrap" id="quizScopeChips">
+              <button class="chip is-active" data-qscope="all" type="button">全部词条</button>
+              <button class="chip" data-qscope="mistakes" type="button">只刷错题</button>
+              <button class="chip" data-qscope="fav" type="button">只刷收藏</button>
+              <select id="quizCatSelect" class="quiz-select" aria-label="按场景出题"></select>
+            </div>
+          </div>
+
+          <div id="quizStage" class="quiz-stage"></div>
+        </div>
+
+        <div class="quiz-card-panel">
+          <div class="section-head">
+            <h2>错题本</h2>
+            <span id="mistakeCountText" class="count-text"></span>
+          </div>
+          <div id="mistakeList" class="mistake-list"></div>
+        </div>
+      </section>
+
+      <!-- Tab 4: My Custom Lexicon & Backup -->
+      <section id="tab-custom" class="tab-panel" aria-label="我的词库" hidden>
+        <div class="custom-stats" id="customStats"></div>
+
+        <div class="custom-actions">
+          <button id="openAddModalBtn" class="btn btn-primary" type="button">+ 添加新表达</button>
+          <button id="exportBackupBtn" class="btn btn-secondary" type="button">导出 JSON 备份</button>
+          <button id="importBackupBtn" class="btn btn-secondary" type="button">导入备份</button>
+          <input id="importFileInput" type="file" accept=".json,application/json" hidden />
+        </div>
+
+        <p class="backup-note">
+          提示：在 iPhone Safari「添加到主屏幕」后可断网使用；为防手机存储紧张清理缓存，建议每次攒了不少新词后点一次「导出 JSON 备份」。
+        </p>
+
+        <div id="customList" class="card-list"></div>
+      </section>
+    </main>
+
+    <!-- Bottom Nav for Mobile -->
+    <nav class="bottom-nav" aria-label="底部导航">
+      <button class="bottom-nav-btn is-active" data-tab="search" type="button">
+        <span class="bnav-icon" aria-hidden="true">⌕</span>
+        <span>查词句</span>
+      </button>
+      <button class="bottom-nav-btn" data-tab="builder" type="button">
+        <span class="bnav-icon" aria-hidden="true">⊞</span>
+        <span>积木拼句</span>
+      </button>
+      <button class="bottom-nav-btn" data-tab="quiz" type="button">
+        <span class="bnav-icon" aria-hidden="true">◈</span>
+        <span>盲盒测验</span>
+      </button>
+      <button class="bottom-nav-btn" data-tab="custom" type="button">
+        <span class="bnav-icon" aria-hidden="true">✎</span>
+        <span>我的词库</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Add / Edit Phrase Modal -->
+  <div id="phraseModal" class="modal-backdrop" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="phraseModalTitle">
+      <div class="modal-head">
+        <h2 id="phraseModalTitle">添加新表达</h2>
+        <button id="closePhraseModalBtn" class="icon-btn" type="button" aria-label="关闭">×</button>
+      </div>
+      <form id="phraseForm" class="form-stack">
+        <input id="formId" type="hidden" />
+        <input id="formSource" type="hidden" />
+
+        <label class="field">
+          <span>中文意思 <em>*</em></span>
+          <input id="formZh" type="text" required placeholder="例如：太离谱了 / 我服了" />
+        </label>
+
+        <label class="field">
+          <span>网聊体拼写 <em>*</em></span>
+          <input id="formChat" type="text" required autocomplete="off" autocapitalize="off" placeholder="例如：way / bek yaman" />
+        </label>
+
+        <label class="field">
+          <span>简单中文谐音 <em>*</em></span>
+          <input id="formHomo" type="text" required placeholder="例如：瓦伊 / 贝克 亚曼" />
+        </label>
+
+        <div class="field-row">
+          <label class="field">
+            <span>场景分类</span>
+            <select id="formCategory"></select>
+          </label>
+          <label class="field">
+            <span>语境分寸</span>
+            <select id="formRegister">
+              <option value="daily">日常</option>
+              <option value="warm">暖心</option>
+              <option value="teasing">调侃</option>
+              <option value="vulgar_friends_only">粗口·仅熟人</option>
+            </select>
+          </label>
+        </div>
+
+        <label class="field">
+          <span>搜索别名（选填，逗号分隔）</span>
+          <input id="formAliases" type="text" placeholder="例如：离谱, 无语, 逗我呢" />
+        </label>
+
+        <label class="field">
+          <span>其他常见拼法（选填，逗号分隔，方便反查）</span>
+          <input id="formVariants" type="text" autocomplete="off" autocapitalize="off" placeholder="例如：wayway, wah" />
+        </label>
+
+        <label class="field">
+          <span>字面直译（选填）</span>
+          <input id="formLiteral" type="text" placeholder="例如：饭青蛙" />
+        </label>
+
+        <label class="field">
+          <span>读音/使用备注（选填）</span>
+          <textarea id="formNote" rows="2" placeholder="例如：带哈哈发给熟人才合适"></textarea>
+        </label>
+
+        <div class="modal-actions">
+          <button id="cancelPhraseBtn" class="btn btn-secondary" type="button">取消</button>
+          <button class="btn btn-primary" type="submit">保存</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Help & Settings Modal -->
+  <div id="helpModal" class="modal-backdrop" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="helpModalTitle">
+      <div class="modal-head">
+        <h2 id="helpModalTitle">1 分钟速懂 & 设置</h2>
+        <button id="closeHelpModalBtn" class="icon-btn" type="button" aria-label="关闭">×</button>
+      </div>
+      <div class="help-content">
+        <div class="help-block">
+          <h3>怎么看懂拼音流？</h3>
+          <p>熟人发微信常借用汉语拼音习惯：看到 <code>q</code> 常读“七/奇”（吃/ch），<code>x</code> 常读“西/什”（sh），<code>k</code> 有时靠喉咙后发重一点，<code>h</code> 有时带点喉音气声。不用背表，跟着每张卡的<strong>中文谐音</strong>读就够用。</p>
+        </div>
+        <div class="help-block">
+          <h3>两个最省心的规律</h3>
+          <p>① 动词永远放句尾（“我 + 饭 + 吃”）。<br />② 句尾加 <code>mu</code> 是“吗”，已经有 <code>nima</code>（什么）等词时不用再加。</p>
+        </div>
+        <div class="help-block">
+          <h3>分寸提醒</h3>
+          <p>标了 <span class="tag tag-vulgar">粗口·仅熟人</span> 的词只适合关系非常铁的损友互怼，别误发给长辈或刚认识的朋友。</p>
+        </div>
+        <div class="help-block">
+          <h3>iPhone 离线安装方法</h3>
+          <p>首次联网用 Safari 打开部署后的网址 → 点底部「分享」→ <strong>「添加到主屏幕」</strong>，之后开飞行模式也能秒开。</p>
+        </div>
+        <div class="help-block settings-row">
+          <label class="inline-switch">
+            <input id="devModeChk" type="checkbox" />
+            <span>开发者视图（默认关闭，开启后在卡片底部显示底层标准拼写）</span>
+          </label>
+        </div>
+        <div class="help-block">
+          <button id="resetAllBtn" class="btn btn-danger-outline" type="button">恢复出厂词库（清空自建与修改）</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast -->
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="data/seed-data.js"></script>
+  <script src="data/seed-v2.js"></script>
+  <script src="engine/translit.js"></script>
+  <script src="engine/conjugator.js"></script>
+  <script src="engine/search.js"></script>
+  <script src="engine/storage.js"></script>
+  <script src="engine/quiz.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
