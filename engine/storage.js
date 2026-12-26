@@ -2,6 +2,7 @@
   'use strict';
 
   const STORAGE_KEY = 'uyghur_chat_user_v1';
+  const MAX_RECENT = 10;
 
   function defaultQuizState() {
     return {
@@ -18,11 +19,14 @@
 
   function defaultStore() {
     return {
-      schemaVersion: 2,
+      schemaVersion: 3,
       customPhrases: [],
       phraseOverrides: {},
       deletedSeedIds: [],
       favoriteIds: [],
+      recentCopies: [],
+      spellStyle: 'bek',
+      quizIncludeVulgar: false,
       quiz: defaultQuizState(),
       showDevFields: false,
       lastBackupAt: null
@@ -36,8 +40,11 @@
       const parsed = JSON.parse(raw);
       const base = defaultStore();
       return Object.assign(base, parsed, {
-        schemaVersion: 2,
+        schemaVersion: 3,
         favoriteIds: Array.isArray(parsed.favoriteIds) ? parsed.favoriteIds : [],
+        recentCopies: Array.isArray(parsed.recentCopies) ? parsed.recentCopies : [],
+        spellStyle: ['bek', 'strong', 'standard'].includes(parsed.spellStyle) ? parsed.spellStyle : 'bek',
+        quizIncludeVulgar: !!parsed.quizIncludeVulgar,
         quiz: Object.assign(defaultQuizState(), parsed.quiz || {})
       });
     } catch (e) {
@@ -126,6 +133,20 @@
     return (store.favoriteIds || []).includes(phraseId);
   }
 
+  function recordRecentCopy(store, chat, label) {
+    const text = String(chat || '').trim();
+    if (!text) return;
+    const list = (store.recentCopies || []).filter((item) => item.chat !== text);
+    list.unshift({ chat: text, zh: label || '', ts: Date.now() });
+    store.recentCopies = list.slice(0, MAX_RECENT);
+    saveStore(store);
+  }
+
+  function clearRecentCopies(store) {
+    store.recentCopies = [];
+    saveStore(store);
+  }
+
   function recordQuizResult(store, phraseId, isCorrect) {
     const q = Object.assign(defaultQuizState(), store.quiz || {});
     q.totalAnswered += 1;
@@ -143,6 +164,17 @@
     store.quiz = q;
     saveStore(store);
     return q;
+  }
+
+  function resetQuizStats(store) {
+    const old = store.quiz || {};
+    store.quiz = Object.assign(defaultQuizState(), {
+      dailyDate: old.dailyDate || null,
+      dailyCheckedIds: old.dailyCheckedIds || [],
+      dailyOffset: old.dailyOffset || 0
+    });
+    saveStore(store);
+    return store.quiz;
   }
 
   function removeMistake(store, phraseId) {
@@ -204,15 +236,24 @@
 
     if (mode === 'replace') {
       const next = Object.assign(defaultStore(), incoming, {
-        schemaVersion: 2,
+        schemaVersion: 3,
         favoriteIds: Array.isArray(incoming.favoriteIds) ? incoming.favoriteIds : [],
+        recentCopies: Array.isArray(incoming.recentCopies) ? incoming.recentCopies : [],
+        spellStyle: ['bek', 'strong', 'standard'].includes(incoming.spellStyle) ? incoming.spellStyle : 'bek',
+        quizIncludeVulgar: !!incoming.quizIncludeVulgar,
         quiz: Object.assign(defaultQuizState(), incoming.quiz || {})
       });
       saveStore(next);
-      return next;
+      return {
+        store: next,
+        summary: {
+          custom: next.customPhrases.length,
+          overrides: Object.keys(next.phraseOverrides || {}).length,
+          favorites: next.favoriteIds.length
+        }
+      };
     }
 
-    // Merge mode
     const mergedCustomMap = new Map();
     for (const p of store.customPhrases || []) mergedCustomMap.set(p.id, p);
     for (const p of incoming.customPhrases || []) mergedCustomMap.set(p.id, p);
@@ -225,7 +266,7 @@
     });
 
     const next = Object.assign({}, store, {
-      schemaVersion: 2,
+      schemaVersion: 3,
       customPhrases: Array.from(mergedCustomMap.values()),
       phraseOverrides: Object.assign({}, store.phraseOverrides, incoming.phraseOverrides || {}),
       deletedSeedIds: Array.from(new Set([...(store.deletedSeedIds || []), ...(incoming.deletedSeedIds || [])])),
@@ -233,7 +274,14 @@
       quiz: mergedQuiz
     });
     saveStore(next);
-    return next;
+    return {
+      store: next,
+      summary: {
+        custom: next.customPhrases.length,
+        overrides: Object.keys(next.phraseOverrides || {}).length,
+        favorites: next.favoriteIds.length
+      }
+    };
   }
 
   global.UyghurStorage = {
@@ -249,7 +297,10 @@
     resetSeedOverride,
     toggleFavorite,
     isFavorite,
+    recordRecentCopy,
+    clearRecentCopies,
     recordQuizResult,
+    resetQuizStats,
     removeMistake,
     markDailyChecked,
     refreshDailyBox,

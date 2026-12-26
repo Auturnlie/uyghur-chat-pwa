@@ -3,8 +3,6 @@
 
   const translit = global.UyghurTranslit;
 
-  // Symmetric low-cost confusion pairs for Pinyin-style Uyghur chat decoding.
-  // Normal edit cost = 1.0; expected chat substitution = 0.15.
   const SINGLE_CONFUSION_PAIRS = [
     ['q', 'k'],
     ['x', 'h'],
@@ -14,11 +12,10 @@
     ['ö', 'o'],
     ['ü', 'u'],
     ['ü', 'v'],
-    ['g', 'k'], // mild typo/devoicing
+    ['g', 'k'],
     ['o', 'u']
   ];
 
-  // Digraph-to-single low-cost substitutions (checked during weighted edit distance)
   const DIGRAPH_MAP = [
     ['ch', 'q', 0.15],
     ['sh', 'x', 0.15],
@@ -35,7 +32,7 @@
     SINGLE_COST.set(`${a}|${b}`, 0.15);
     SINGLE_COST.set(`${b}|${a}`, 0.15);
   }
-  // Slightly cheaper i/r elision in spoken chat
+
   function delCost(ch, idx, len) {
     if (ch === 'i' && idx > 0 && idx < len - 1) return 0.3;
     if (ch === 'r' && idx === len - 1) return 0.35;
@@ -72,7 +69,6 @@
           dp[i - 1][j - 1] + subCost(a[i - 1], b[j - 1])
         );
 
-        // Digraph equivalences (e.g. ch <-> q, sh <-> x, gh <-> g, iwat <-> wat)
         for (const [d1, d2, cost] of DIGRAPH_MAP) {
           if (i >= d1.length && j >= d2.length && a.slice(i - d1.length, i) === d1 && b.slice(j - d2.length, j) === d2) {
             best = Math.min(best, dp[i - d1.length][j - d2.length] + cost);
@@ -149,7 +145,6 @@
         return 100;
       }
 
-      // Weighted whole-phrase similarity
       const dist = weightedDistance(qSoft, cSoft);
       const maxLen = Math.max(qSoft.length, cSoft.length, 1);
       const sim = Math.max(0, 1 - dist / maxLen);
@@ -157,7 +152,6 @@
         bestScore = Math.max(bestScore, sim * 96);
       }
 
-      // Token-level containment bonus (helps when user types 1 keyword from a phrase)
       const qTokens = qPlain.split(' ').filter(Boolean);
       const cTokens = cSoft.split(' ').filter(Boolean);
       if (qTokens.length <= cTokens.length && qTokens.length > 0) {
@@ -203,16 +197,60 @@
     { suffix: 'tung', meaning: '你已经…了' },
     { suffix: 'duk', meaning: '我们已经…了' },
     { suffix: 'tuk', meaning: '我们已经…了' },
-    { suffix: 'mu', meaning: '疑问（…吗？）' },
-    { suffix: 'chu', meaning: '反问（那…呢？）' },
-    { suffix: 'qu', meaning: '反问（那…呢？）' },
-    { suffix: 'ma', meaning: '否定祈使（别…）' },
-    { suffix: 'me', meaning: '否定祈使（别…）' },
-    { suffix: 'la', meaning: '刚刚/就…' }
+    { suffix: 'mu', meaning: '吗/也' },
+    { suffix: 'chu', meaning: '那…呢' },
+    { suffix: 'qu', meaning: '那…呢' },
+    { suffix: 'ma', meaning: '别…' },
+    { suffix: 'me', meaning: '别…' },
+    { suffix: 'la', meaning: '刚/就' }
   ];
 
-  function peelSuffixHint(queryRaw, verbs) {
-    const q = translit.normalizeForSearch(queryRaw);
+  // Compact dictionary of ultra-common standalone tokens for multi-word sentence decoding
+  const COMMON_TOKENS = [
+    { keys: ['man', 'men'], zh: '我' },
+    { keys: ['san', 'sen'], zh: '你' },
+    { keys: ['u'], zh: '他/她' },
+    { keys: ['biz'], zh: '我们' },
+    { keys: ['sila', 'siler'], zh: '你们' },
+    { keys: ['siz'], zh: '您' },
+    { keys: ['ula', 'ular'], zh: '他们' },
+    { keys: ['manmu', 'menmu'], zh: '我也' },
+    { keys: ['sanmu', 'senmu'], zh: '你也' },
+    { keys: ['sanchu', 'senchu'], zh: '你呢' },
+    { keys: ['bek', 'bak'], zh: '很/超级' },
+    { keys: ['hazir', 'xazir'], zh: '现在/马上' },
+    { keys: ['hazirla'], zh: '刚刚' },
+    { keys: ['kaqta', 'kechte'], zh: '晚上' },
+    { keys: ['etigen', 'etiganda'], zh: '早上' },
+    { keys: ['bugun', 'bügün'], zh: '今天' },
+    { keys: ['ata', 'ete'], zh: '明天' },
+    { keys: ['tonugun', 'tünügün'], zh: '昨天' },
+    { keys: ['nima', 'neme', 'néme'], zh: '什么' },
+    { keys: ['karda', 'qerde'], zh: '哪儿' },
+    { keys: ['kaqan', 'qachan'], zh: '什么时候' },
+    { keys: ['kim'], zh: '谁' },
+    { keys: ['nimixka', 'némishqa'], zh: '为什么' },
+    { keys: ['nimda'], zh: '怎么这么…' },
+    { keys: ['yahxi', 'yaxshi', 'yaxxi'], zh: '好' },
+    { keys: ['yok', 'yoq'], zh: '没有/不是' },
+    { keys: ['bar'], zh: '有/在' },
+    { keys: ['amas', 'emes'], zh: '不是' },
+    { keys: ['he'], zh: '是的/嗯' },
+    { keys: ['tehi', 'texi', 'téxi'], zh: '还(没)' },
+    { keys: ['az', 'azrak', 'azraq'], zh: '一点点' },
+    { keys: ['teiz', 'tez'], zh: '快' },
+    { keys: ['oyda', 'öyde'], zh: '在家' },
+    { keys: ['yolda'], zh: '在路上' },
+    { keys: ['birge'], zh: '一起' },
+    { keys: ['rast'], zh: '真的' },
+    { keys: ['rastmu'], zh: '真的吗' },
+    { keys: ['bolidu'], zh: '行/可以' },
+    { keys: ['bolmaydu'], zh: '不行' },
+    { keys: ['hiqnima', 'heqnima'], zh: '啥也没有' }
+  ];
+
+  function peelSingleToken(tokenRaw, verbs) {
+    const q = translit.normalizeForSearch(tokenRaw);
     if (!q || q.includes(' ')) return null;
 
     const peeled = [];
@@ -235,9 +273,8 @@
     let bestVerb = null;
     let bestDist = Infinity;
     for (const v of verbs || []) {
-      const vChat = translit.ulyToPinyinChat(v.stemUly);
-      const candidates = [vChat, v.stemUly];
-      for (const c of candidates) {
+      const vChat = translit.ulyToPinyinChat(v.stemUly, v.id === 'v_give' ? { keepPrefixE: 'ber' } : undefined);
+      for (const c of [vChat, v.stemUly]) {
         const d = weightedDistance(rest, c);
         if (d < bestDist) {
           bestDist = d;
@@ -246,17 +283,102 @@
       }
     }
 
-    const threshold = Math.max(1.0, rest.length * 0.42);
+    const threshold = Math.max(0.85, rest.length * 0.42);
     if (bestVerb && bestDist <= threshold) {
       return {
-        input: queryRaw,
+        input: tokenRaw,
         verb: bestVerb,
         stemGuess: rest,
         suffixes: peeled,
+        meaning: `${bestVerb.zh}(${peeled.map((p) => p.meaning).join('+')})`,
         summary: `像是「${bestVerb.zh}」+ ${peeled.map((p) => `${p.suffix}(${p.meaning})`).join(' + ')}`
       };
     }
     return null;
+  }
+
+  function decodeToken(tokenRaw, data) {
+    const q = translit.normalizeForSearch(tokenRaw);
+    if (!q) return null;
+
+    // 1. Common standalone words
+    for (const entry of COMMON_TOKENS) {
+      for (const k of entry.keys) {
+        if (weightedDistance(q, k) <= (k.length <= 2 ? 0.15 : 0.35)) {
+          return { token: tokenRaw, meaning: entry.zh, kind: 'word' };
+        }
+      }
+    }
+
+    // 2. Objects
+    for (const obj of (data && data.objects) || []) {
+      if (weightedDistance(q, obj.chat) <= 0.35 || (obj.ulyHidden && weightedDistance(q, obj.ulyHidden) <= 0.35)) {
+        return { token: tokenRaw, meaning: obj.zh, kind: 'obj' };
+      }
+    }
+
+    // 3. Verb + suffix peel
+    const peeled = peelSingleToken(tokenRaw, (data && data.verbs) || []);
+    if (peeled) {
+      return {
+        token: tokenRaw,
+        meaning: peeled.meaning,
+        kind: 'verb',
+        verb: peeled.verb
+      };
+    }
+
+    // 4. Exact short verb stem (imperative)
+    for (const v of (data && data.verbs) || []) {
+      const vc = translit.ulyToPinyinChat(v.stemUly);
+      if (q.length >= 2 && (weightedDistance(q, vc) <= 0.25 || weightedDistance(q, v.stemUly) <= 0.25)) {
+        return { token: tokenRaw, meaning: v.zh, kind: 'verb', verb: v };
+      }
+    }
+
+    // 5. Fallback to single-word phrase hit
+    let bestPhrase = null;
+    let bestDist = Infinity;
+    for (const p of (data && data.phrases) || []) {
+      if (!p.chat || p.chat.includes(' ')) continue;
+      const d = weightedDistance(q, p.chat);
+      if (d < bestDist && d <= Math.max(0.5, q.length * 0.22)) {
+        bestDist = d;
+        bestPhrase = p;
+      }
+    }
+    if (bestPhrase) {
+      return { token: tokenRaw, meaning: bestPhrase.zh.split('/')[0].trim(), kind: 'phrase' };
+    }
+
+    return null;
+  }
+
+  function decodeSentenceHint(queryRaw, data) {
+    const clean = translit.normalizeForSearch(queryRaw);
+    if (!clean) return null;
+    const tokens = clean.split(' ').filter(Boolean);
+    if (tokens.length === 1) {
+      return peelSingleToken(tokens[0], data.verbs);
+    }
+    if (tokens.length > 8) return null;
+
+    const decoded = tokens.map((t) => decodeToken(t, data) || { token: t, meaning: '?', kind: 'unknown' });
+    const hits = decoded.filter((d) => d.kind !== 'unknown');
+    if (hits.length < Math.max(2, Math.ceil(tokens.length * 0.5))) return null;
+
+    const verbItem = decoded.find((d) => d.verb);
+    return {
+      input: queryRaw,
+      isSentence: true,
+      tokens: decoded,
+      verb: verbItem ? verbItem.verb : null,
+      summary: decoded.map((d) => `${d.token}=${d.meaning}`).join('  ·  ')
+    };
+  }
+
+  function peelSuffixHint(queryRaw, verbs) {
+    return peelSingleToken(queryRaw, verbs);
   }
 
   function findAmbiguities(queryRaw, ambiguities) {
@@ -280,12 +402,12 @@
     const q = String(queryRaw || '').trim();
     const phrases = data.phrases || [];
     const category = options.category || 'all';
+    const favoriteSet = new Set(options.favoriteIds || []);
     const mode = options.mode || 'auto';
 
     let filtered = phrases;
     if (category === 'fav') {
-      const favSet = new Set(options.favoriteIds || []);
-      filtered = phrases.filter((p) => favSet.has(p.id));
+      filtered = phrases.filter((p) => favoriteSet.has(p.id));
     } else if (category === 'user') {
       filtered = phrases.filter((p) => p.source === 'user' || p.isOverridden);
     } else if (category !== 'all') {
@@ -322,7 +444,7 @@
 
     const ambiguities = detectedMode === 'chat' ? findAmbiguities(q, data.ambiguities) : [];
     const peelHint = (detectedMode === 'chat' && (!scored.length || scored[0].score < 82))
-      ? peelSuffixHint(q, data.verbs)
+      ? decodeSentenceHint(q, data)
       : null;
 
     return {
@@ -337,6 +459,7 @@
     weightedDistance,
     search,
     peelSuffixHint,
+    decodeSentenceHint,
     findAmbiguities
   };
 })(typeof window !== 'undefined' ? window : globalThis);

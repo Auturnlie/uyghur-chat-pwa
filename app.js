@@ -2,23 +2,29 @@
   'use strict';
 
   const SEED = window.SEED_DATA;
+  const Translit = window.UyghurTranslit;
   const Search = window.UyghurSearch;
   const Conj = window.UyghurConjugator;
   const Store = window.UyghurStorage;
+  const Quiz = window.UyghurQuiz;
+
+  const PAGE_SIZE = 40;
 
   const state = {
     store: Store.loadStore(),
     activeTab: 'search',
     category: 'all',
     query: '',
+    displayLimit: PAGE_SIZE,
+    lastTopResultChat: '',
+    lastTopResultZh: '',
     expandedIds: new Set(),
     quiz: {
       direction: 'mixed',
       scope: 'all',
       current: null,
       selectedId: null,
-      revealedDailyIds: new Set(),
-      dailyStatus: {} // id -> 'known' | 'review'
+      revealedDailyIds: new Set()
     },
     builder: {
       verbId: 'v_sleep',
@@ -29,7 +35,9 @@
       includePronoun: true,
       objectId: '',
       showAllVerbs: false,
-      showAllPersons: false
+      showAllPersons: false,
+      showMiniTable: false,
+      lastOut: null
     }
   };
 
@@ -37,6 +45,10 @@
     return Object.assign({}, SEED, {
       phrases: Store.getMergedPhrases(SEED.phrases, state.store)
     });
+  }
+
+  function displayChat(phrase) {
+    return Translit.formatPhraseForStyle(phrase, state.store.spellStyle);
   }
 
   function escapeHtml(str) {
@@ -48,17 +60,17 @@
   }
 
   let toastTimer = null;
-  function showToast(msg) {
+  function showToast(msg, durationMs) {
     const el = document.getElementById('toast');
     el.textContent = msg;
     el.hidden = false;
     if (toastTimer) clearTimeout(toastTimer);
     toastTimer = setTimeout(() => {
       el.hidden = true;
-    }, 1800);
+    }, durationMs || 1800);
   }
 
-  async function copyText(text) {
+  async function copyText(text, label, skipRecent) {
     const val = String(text || '');
     if (!val) return;
     try {
@@ -82,12 +94,32 @@
       }
       document.body.removeChild(ta);
     }
+
+    if (!skipRecent) {
+      Store.recordRecentCopy(state.store, val, label || '');
+      if (state.activeTab === 'search') renderRecentCopies();
+    }
     showToast(`已复制：${val}`);
   }
 
   function registerTag(code) {
     const meta = (SEED.registers && SEED.registers[code]) || { zh: '日常', cls: 'tag-daily' };
     return `<span class="tag ${meta.cls}">${escapeHtml(meta.zh)}</span>`;
+  }
+
+  function formatBackupTime(iso) {
+    if (!iso) return '从未备份';
+    try {
+      const d = new Date(iso);
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, '0');
+      const day = String(d.getDate()).padStart(2, '0');
+      const hh = String(d.getHours()).padStart(2, '0');
+      const mm = String(d.getMinutes()).padStart(2, '0');
+      return `${y}-${m}-${day} ${hh}:${mm}`;
+    } catch (e) {
+      return '已备份';
+    }
   }
 
   // ==================== Tabs ====================
@@ -109,15 +141,36 @@
   }
 
   // ==================== Tab 1: Search ====================
+  function renderRecentCopies() {
+    const area = document.getElementById('recentCopiesArea');
+    const items = state.store.recentCopies || [];
+    if (!items.length) {
+      area.innerHTML = '';
+      return;
+    }
+    area.innerHTML = `
+      <div class="recent-bar" aria-label="最近复制">
+        <span class="recent-lbl">最近：</span>
+        ${items.slice(0, 8).map((it) => (
+          `<button class="recent-pill" data-copy="${escapeHtml(it.chat)}" data-copy-label="${escapeHtml(it.zh || '')}" type="button" title="${escapeHtml(it.zh || '')}">${escapeHtml(it.chat)}</button>`
+        )).join('')}
+        <button class="recent-clear" id="clearRecentBtn" type="button">清空</button>
+      </div>
+    `;
+  }
+
   function renderCategoryChips() {
     const wrap = document.getElementById('categoryChips');
-    wrap.innerHTML = SEED.categories.map((c) => (
-      `<button class="chip ${state.category === c.id ? 'is-active' : ''}" data-cat="${c.id}" type="button">${escapeHtml(c.zh)}</button>`
-    )).join('');
+    const favCount = (state.store.favoriteIds || []).length;
+    wrap.innerHTML = SEED.categories.map((c) => {
+      const label = c.id === 'fav' && favCount ? `${c.zh} (${favCount})` : c.zh;
+      return `<button class="chip ${state.category === c.id ? 'is-active' : ''}" data-cat="${c.id}" type="button">${escapeHtml(label)}</button>`;
+    }).join('');
   }
 
   function renderPhraseCard(phrase, opts) {
     const expanded = state.expandedIds.has(phrase.id) || (opts && opts.alwaysExpand);
+    const chatShown = displayChat(phrase);
     const hasDetails = (phrase.replies && phrase.replies.length) ||
       (phrase.breakdown && phrase.breakdown.length) ||
       phrase.note;
@@ -153,7 +206,7 @@
                     <div class="reply-chat">${escapeHtml(r.chat)}</div>
                     <div class="reply-sub">${escapeHtml(r.zh)}${r.homophone ? ` · 读：${escapeHtml(r.homophone)}` : ''}</div>
                   </div>
-                  <button class="copy-btn" data-copy="${escapeHtml(r.chat)}" type="button">复制</button>
+                  <button class="copy-btn" data-copy="${escapeHtml(r.chat)}" data-copy-label="${escapeHtml(r.zh)}" type="button">复制</button>
                 </div>
               `).join('')}
             </div>
@@ -170,7 +223,7 @@
         ${phrase.source === 'user' ? `<button class="link-btn link-btn-danger" data-delete="${escapeHtml(phrase.id)}" type="button">删除</button>` : ''}
       </div>`;
 
-      detailsHtml = `<div class="card-details">${repliesHtml}${breakdownHtml}${noteHtml}${actionsHtml}</div>`;
+      detailsHtml = `<div class="card-details">${breakdownHtml}${repliesHtml}${noteHtml}${actionsHtml}</div>`;
     }
 
     const devLine = state.store.showDevFields && (phrase.ulyHidden || phrase.ueyHidden)
@@ -181,10 +234,10 @@
     return `
       <article class="phrase-card" data-card-id="${escapeHtml(phrase.id)}">
         <div class="card-top">
-          <div class="card-chat">${escapeHtml(phrase.chat)}</div>
+          <div class="card-chat">${escapeHtml(chatShown)}</div>
           <div class="card-top-actions">
             <button class="fav-btn ${faved ? 'is-active' : ''}" data-fav="${escapeHtml(phrase.id)}" type="button" aria-label="${faved ? '取消收藏' : '收藏'}" title="${faved ? '取消收藏' : '收藏'}">${faved ? '★' : '☆'}</button>
-            <button class="copy-btn" data-copy="${escapeHtml(phrase.chat)}" type="button">复制</button>
+            <button class="copy-btn" data-copy="${escapeHtml(chatShown)}" data-copy-label="${escapeHtml(phrase.zh)}" type="button">复制</button>
           </div>
         </div>
         <div class="card-homo">读：${escapeHtml(phrase.homophone)}${tipHtml}</div>
@@ -205,6 +258,7 @@
   }
 
   function renderSearchTab() {
+    renderRecentCopies();
     renderCategoryChips();
     const data = getMergedData();
     const res = Search.search(state.query, data, {
@@ -213,11 +267,14 @@
     });
 
     const modeBadge = document.getElementById('modeBadge');
-    if (res.mode === 'zh') modeBadge.textContent = '搜中文 → 网聊体';
+    if (res.mode === 'zh') modeBadge.textContent = '搜中文 / 谐音 → 网聊体';
     else if (res.mode === 'chat') modeBadge.textContent = '破译网聊体 → 中文（容错）';
     else modeBadge.textContent = '自动识别：中文 / 网聊体';
 
     document.getElementById('resultCount').textContent = `共 ${res.results.length} 条`;
+
+    state.lastTopResultChat = res.results.length ? displayChat(res.results[0].phrase) : '';
+    state.lastTopResultZh = res.results.length ? res.results[0].phrase.zh : '';
 
     // Ambiguity alerts
     const ambArea = document.getElementById('ambiguityArea');
@@ -237,30 +294,44 @@
       ambArea.innerHTML = '';
     }
 
-    // Peel hint
+    // Peel / multi-word sentence decode hint
     const peelArea = document.getElementById('peelHintArea');
     if (res.peelHint) {
-      peelArea.innerHTML = `
-        <div class="peel-card">
-          <strong>未找到整句，按小尾巴拆解猜测：</strong>${escapeHtml(res.peelHint.summary)}
-          <div style="margin-top:6px;">
-            <button class="link-btn" data-jump-verb="${escapeHtml(res.peelHint.verb.id)}" type="button">去「积木拼句」里看看这个动作 →</button>
+      if (res.peelHint.isSentence && res.peelHint.tokens) {
+        peelArea.innerHTML = `
+          <div class="peel-card">
+            <strong>未找到整句，逐词拆解猜测：</strong>
+            <div class="peel-tokens">
+              ${res.peelHint.tokens.map((t) => (
+                `<span class="peel-tok ${t.kind === 'unknown' ? 'is-unknown' : ''}"><strong>${escapeHtml(t.token)}</strong> → ${escapeHtml(t.meaning)}</span>`
+              )).join('')}
+            </div>
+            ${res.peelHint.verb ? `<div style="margin-top:6px;"><button class="link-btn" data-jump-verb="${escapeHtml(res.peelHint.verb.id)}" type="button">去「积木拼句」里查看「${escapeHtml(res.peelHint.verb.zh)}」的变形 →</button></div>` : ''}
           </div>
-        </div>
-      `;
+        `;
+      } else {
+        peelArea.innerHTML = `
+          <div class="peel-card">
+            <strong>未找到整句，按小尾巴拆解猜测：</strong>${escapeHtml(res.peelHint.summary)}
+            <div style="margin-top:6px;">
+              <button class="link-btn" data-jump-verb="${escapeHtml(res.peelHint.verb.id)}" type="button">去「积木拼句」里看看这个动作 →</button>
+            </div>
+          </div>
+        `;
+      }
     } else {
       peelArea.innerHTML = '';
     }
 
     const list = document.getElementById('phraseList');
     if (!res.results.length) {
+      const tip = state.category === 'fav'
+        ? '你还没有收藏任何词条，点卡片右上角的 ☆ 即可收藏！'
+        : '没有找到匹配词条。你可以换个口语说法，或者直接存到「我的词库」。';
       list.innerHTML = `
         <div class="empty-state">
-          没有找到匹配词条。<br />
-          你可以换个口语说法，或者直接去「我的词库」把朋友新教的词存进来。
-          <div style="margin-top:10px;">
-            <button class="btn btn-primary" id="quickAddFromEmptyBtn" type="button">+ 存下这个表达</button>
-          </div>
+          ${tip}
+          ${state.category !== 'fav' ? `<div style="margin-top:10px;"><button class="btn btn-primary" id="quickAddFromEmptyBtn" type="button">+ 存下这个表达</button></div>` : ''}
         </div>
       `;
       const qb = document.getElementById('quickAddFromEmptyBtn');
@@ -275,7 +346,12 @@
       return;
     }
 
-    list.innerHTML = res.results.map((item) => renderPhraseCard(item.phrase)).join('');
+    const shown = res.results.slice(0, state.displayLimit);
+    const remaining = res.results.length - shown.length;
+    const moreHtml = remaining > 0
+      ? `<div class="load-more-wrap"><button id="loadMoreBtn" class="btn btn-secondary" type="button">显示更多（还有 ${remaining} 条）</button></div>`
+      : '';
+    list.innerHTML = shown.map((item) => renderPhraseCard(item.phrase)).join('') + moreHtml;
   }
 
   // ==================== Tab 2: Lego Builder ====================
@@ -283,19 +359,41 @@
     const b = state.builder;
     const verb = SEED.verbs.find((v) => v.id === b.verbId) || SEED.verbs[0];
     const obj = b.objectId ? SEED.objects.find((o) => o.id === b.objectId) : null;
-
-    const out = Conj.conjugate(verb, b.personCode, b.tense, {
+    const conjOpts = {
+      style: state.store.spellStyle,
       negative: b.negative,
       question: b.question,
       includePronoun: b.includePronoun,
       objectObj: obj
-    });
+    };
+
+    const out = Conj.conjugate(verb, b.personCode, b.tense, conjOpts);
+    state.builder.lastOut = out;
 
     document.getElementById('builderChatOut').textContent = out.chat;
     document.getElementById('builderHomoOut').textContent = `读：${out.homophone}`;
     document.getElementById('builderZhOut').textContent = out.zh;
     document.getElementById('builderNotes').innerHTML = out.notes.map((n) => `<div>• ${escapeHtml(n)}</div>`).join('');
-    document.getElementById('copyBuilderBtn').dataset.copy = out.chat;
+    const copyBtn = document.getElementById('copyBuilderBtn');
+    copyBtn.dataset.copy = out.chat;
+    copyBtn.dataset.copyLabel = out.zh;
+
+    const miniTableEl = document.getElementById('builderMiniTable');
+    document.getElementById('toggleMiniTableBtn').textContent = b.showMiniTable ? '收起 4 人称速览表 ▴' : '展开 4 人称速览表 ▾';
+    miniTableEl.hidden = !b.showMiniTable;
+    if (b.showMiniTable) {
+      const rows = Conj.buildQuickTable(verb, b.tense, conjOpts);
+      miniTableEl.innerHTML = rows.map((r) => `
+        <div class="mini-row">
+          <span class="mini-person">${escapeHtml(r.personZh)}</span>
+          <div class="mini-main">
+            <div class="mini-chat">${escapeHtml(r.chat)}</div>
+            <div class="mini-sub">读：${escapeHtml(r.homophone)}</div>
+          </div>
+          <button class="copy-btn" data-copy="${escapeHtml(r.chat)}" data-copy-label="${escapeHtml(r.zh)}" type="button">复制</button>
+        </div>
+      `).join('');
+    }
 
     const devOut = document.getElementById('builderDevOut');
     if (state.store.showDevFields) {
@@ -305,7 +403,6 @@
       devOut.hidden = true;
     }
 
-    // Verbs
     const visibleVerbs = b.showAllVerbs ? SEED.verbs : SEED.verbs.slice(0, 12);
     document.getElementById('toggleAllVerbsBtn').textContent = b.showAllVerbs ? '收起' : `展开全部 ${SEED.verbs.length} 个`;
     document.getElementById('verbChips').innerHTML = visibleVerbs.map((v) => {
@@ -313,25 +410,21 @@
       return `<button class="chip ${vulgarCls} ${v.id === b.verbId ? 'is-active' : ''}" data-verb="${v.id}" type="button">${escapeHtml(v.zh)}</button>`;
     }).join('');
 
-    // Persons
     const visiblePersons = b.showAllPersons ? Conj.PERSONS : Conj.PERSONS.filter((p) => p.core);
     document.getElementById('toggleAllPersonsBtn').textContent = b.showAllPersons ? '只看常用 4 人' : '更多（你们/您/他们）';
     document.getElementById('personChips').innerHTML = visiblePersons.map((p) => (
       `<button class="chip ${p.code === b.personCode ? 'is-active' : ''}" data-person="${p.code}" type="button">${escapeHtml(p.zh)}</button>`
     )).join('');
 
-    // Tenses
     document.getElementById('tenseChips').innerHTML = Conj.TENSES.map((t) => (
       `<button class="chip ${t.code === b.tense ? 'is-active' : ''}" data-tense="${t.code}" type="button">${escapeHtml(t.zh)}</button>`
     )).join('');
 
-    // Tone buttons
     document.querySelector('[data-tone="pos"]').classList.toggle('is-active', !b.negative);
     document.querySelector('[data-tone="neg"]').classList.toggle('is-active', b.negative);
     document.getElementById('questionToggleBtn').classList.toggle('is-active', b.question);
     document.getElementById('includePronounChk').checked = b.includePronoun;
 
-    // Objects
     document.getElementById('objectChips').innerHTML = [
       `<button class="chip ${!b.objectId ? 'is-active' : ''}" data-obj="" type="button">不接宾语</button>`,
       ...SEED.objects.map((o) => (
@@ -339,7 +432,6 @@
       ))
     ].join('');
 
-    // Suffixes
     document.getElementById('suffixList').innerHTML = SEED.suffixes.map((sf) => `
       <div class="suffix-card">
         <div class="suffix-head">
@@ -349,7 +441,7 @@
         <p class="suffix-desc">${escapeHtml(sf.explain)} ${escapeHtml(sf.ruleTip)}</p>
         <div class="suffix-ex-row">
           ${sf.examples.map((ex) => (
-            `<button class="ex-pill" data-copy="${escapeHtml(ex.chat)}" type="button"><strong>${escapeHtml(ex.chat)}</strong> · ${escapeHtml(ex.zh)}</button>`
+            `<button class="ex-pill" data-copy="${escapeHtml(ex.chat)}" data-copy-label="${escapeHtml(ex.zh)}" type="button"><strong>${escapeHtml(ex.chat)}</strong> · ${escapeHtml(ex.zh)}</button>`
           )).join('')}
         </div>
       </div>
@@ -357,50 +449,15 @@
   }
 
   // ==================== Tab 3: Daily Blind Box & Quiz ====================
-  const Quiz = window.UyghurQuiz;
-
   function ensureQuizQuestion(forceNew, specificPhraseId) {
-    const data = getMergedData();
-    if (specificPhraseId) {
-      const target = data.phrases.find((p) => p.id === specificPhraseId);
-      if (target) {
-        const dir = state.quiz.direction === 'mixed' ? 'chat_to_zh' : state.quiz.direction;
-        const others = data.phrases.filter((p) => p.id !== target.id && p.category === target.category);
-        const fallback = data.phrases.filter((p) => p.id !== target.id && p.category !== target.category);
-        const seen = new Set([dir === 'chat_to_zh' ? target.zh : target.chat.toLowerCase()]);
-        const picks = [];
-        for (const p of [...others, ...fallback]) {
-          if (picks.length >= 3) break;
-          const lbl = dir === 'chat_to_zh' ? p.zh : p.chat.toLowerCase();
-          if (seen.has(lbl)) continue;
-          seen.add(lbl);
-          picks.push(p);
-        }
-        const opts = [target, ...picks].sort(() => Math.random() - 0.5).map((p) => ({
-          id: p.id,
-          label: dir === 'chat_to_zh' ? p.zh : p.chat,
-          sub: dir === 'chat_to_zh' ? '' : (p.homophone || ''),
-          isCorrect: p.id === target.id
-        }));
-        state.quiz.current = {
-          phrase: target,
-          direction: dir,
-          prompt: dir === 'chat_to_zh' ? target.chat : target.zh,
-          promptHint: dir === 'chat_to_zh' ? `读：${target.homophone}` : (target.literal ? `直译：“${target.literal}”` : ''),
-          promptLabel: dir === 'chat_to_zh' ? '朋友发来这句网聊体，意思是？' : '想发这句话，选哪个网聊体？',
-          options: opts,
-          correctId: target.id
-        };
-        state.quiz.selectedId = null;
-        return;
-      }
-    }
-
     if (!forceNew && state.quiz.current) return;
-    const excludeId = state.quiz.current ? state.quiz.current.correctId : '';
+    const data = getMergedData();
+    const excludeId = state.quiz.current ? state.quiz.current.phrase.id : '';
     state.quiz.current = Quiz.buildQuizQuestion(data.phrases, {
       scope: state.quiz.scope,
       direction: state.quiz.direction,
+      includeVulgar: !!state.store.quizIncludeVulgar,
+      targetId: specificPhraseId || '',
       mistakeIds: state.store.quiz.mistakeIds || [],
       favoriteIds: state.store.favoriteIds || [],
       excludeId
@@ -415,7 +472,6 @@
     const acc = qs.totalAnswered ? Math.round((qs.totalCorrect / qs.totalAnswered) * 100) : 0;
     const mistakeIds = qs.mistakeIds || [];
 
-    // 1. Stats
     document.getElementById('quizStats').innerHTML = `
       <div class="stat-box"><div class="stat-num">${qs.streak || 0}</div><div class="stat-lbl">当前连击</div></div>
       <div class="stat-box"><div class="stat-num">${qs.bestStreak || 0}</div><div class="stat-lbl">最高连击</div></div>
@@ -423,7 +479,7 @@
       <div class="stat-box"><div class="stat-num">${mistakeIds.length}</div><div class="stat-lbl">待练错题</div></div>
     `;
 
-    // 2. Daily 5-word blind box
+    // Daily 5-word blind box (state derived cleanly from store -> no desync bug)
     const dailyOffset = qs.dailyDate === today ? (qs.dailyOffset || 0) : 0;
     const dailyChecked = new Set(qs.dailyDate === today ? (qs.dailyCheckedIds || []) : []);
     const dailyItems = Quiz.pickDailyBox(data.phrases, today, dailyOffset, 5);
@@ -433,20 +489,20 @@
     document.getElementById('dailyDoneBanner').hidden = !(dailyItems.length > 0 && doneCount >= dailyItems.length);
 
     document.getElementById('dailyBoxList').innerHTML = dailyItems.map((p) => {
-      const revealed = state.quiz.revealedDailyIds.has(p.id) || dailyChecked.has(p.id);
-      const localSt = state.quiz.dailyStatus[p.id];
-      const cls = localSt === 'known' || (dailyChecked.has(p.id) && !mistakeIds.includes(p.id))
-        ? 'is-known'
-        : (localSt === 'review' || (dailyChecked.has(p.id) && mistakeIds.includes(p.id)) ? 'is-review' : '');
-      const statusBadge = dailyChecked.has(p.id)
-        ? `<span class="tag ${mistakeIds.includes(p.id) ? 'tag-teasing' : 'tag-daily'}">${mistakeIds.includes(p.id) ? '已加错题' : '已秒懂'}</span>`
+      const checked = dailyChecked.has(p.id);
+      const inMistakes = mistakeIds.includes(p.id);
+      const revealed = state.quiz.revealedDailyIds.has(p.id) || checked;
+      const cls = checked ? (inMistakes ? 'is-review' : 'is-known') : '';
+      const statusBadge = checked
+        ? `<span class="tag ${inMistakes ? 'tag-teasing' : 'tag-daily'}">${inMistakes ? '已加错题' : '已秒懂'}</span>`
         : '<span class="count-text">点击翻开</span>';
+      const chatShown = displayChat(p);
 
       return `
         <div class="daily-item ${cls}" data-daily-toggle="${escapeHtml(p.id)}">
           <div class="daily-top">
             <div>
-              <div class="daily-chat">${escapeHtml(p.chat)}</div>
+              <div class="daily-chat">${escapeHtml(chatShown)}</div>
               <div class="daily-homo">读：${escapeHtml(p.homophone)}</div>
             </div>
             ${statusBadge}
@@ -458,7 +514,7 @@
               <div class="daily-actions">
                 <button class="btn btn-primary" data-daily-mark="known" data-daily-id="${escapeHtml(p.id)}" type="button">秒懂 ✓</button>
                 <button class="btn btn-secondary" data-daily-mark="review" data-daily-id="${escapeHtml(p.id)}" type="button">再练 ×</button>
-                <button class="copy-btn" data-copy="${escapeHtml(p.chat)}" type="button">复制</button>
+                <button class="copy-btn" data-copy="${escapeHtml(chatShown)}" data-copy-label="${escapeHtml(p.zh)}" type="button">复制</button>
               </div>
             </div>
           ` : ''}
@@ -466,8 +522,12 @@
       `;
     }).join('');
 
-    // 3. Quiz controls
-    const dirNames = { mixed: '混合模式', chat_to_zh: '看网聊猜中文', zh_to_chat: '看中文选网聊' };
+    const dirNames = {
+      mixed: '混合模式',
+      chat_to_zh: '看网聊猜中文',
+      zh_to_chat: '看中文选网聊',
+      reply: '对话接龙'
+    };
     document.getElementById('quizScopeBadge').textContent = dirNames[state.quiz.direction] || '混合模式';
     document.querySelectorAll('#quizDirChips [data-qdir]').forEach((btn) => {
       btn.classList.toggle('is-active', btn.dataset.qdir === state.quiz.direction);
@@ -478,6 +538,7 @@
       if (sc === 'mistakes') btn.textContent = `只刷错题 (${mistakeIds.length})`;
       if (sc === 'fav') btn.textContent = `只刷收藏 (${(state.store.favoriteIds || []).length})`;
     });
+    document.getElementById('quizVulgarChk').checked = !!state.store.quizIncludeVulgar;
 
     const catSel = document.getElementById('quizCatSelect');
     const sceneOpts = SEED.categories.filter((c) => c.id !== 'all' && c.id !== 'fav' && c.id !== 'user');
@@ -485,7 +546,6 @@
       `<option value="${c.id}" ${state.quiz.scope === c.id ? 'selected' : ''}>${escapeHtml(c.zh)}</option>`
     )).join('');
 
-    // 4. Question stage
     ensureQuizQuestion(false);
     const stage = document.getElementById('quizStage');
     const cur = state.quiz.current;
@@ -508,34 +568,44 @@
         return `
           <button class="quiz-opt ${cls}" data-qopt="${escapeHtml(opt.id)}" type="button" ${answered ? 'disabled' : ''}>
             <div class="quiz-opt-main">${escapeHtml(opt.label)}</div>
-            ${opt.sub ? `<div class="quiz-opt-sub">读：${escapeHtml(opt.sub)}</div>` : ''}
+            ${opt.sub ? `<div class="quiz-opt-sub">${cur.direction === 'reply' ? escapeHtml(opt.sub) : `读：${escapeHtml(opt.sub)}`}</div>` : ''}
           </button>
         `;
       }).join('');
 
+      const breakdownHtml = (answered && cur.phrase.breakdown && cur.phrase.breakdown.length)
+        ? `<div class="breakdown-row" style="margin-top:4px;">
+            ${cur.phrase.breakdown.map((b) => `<span class="b-pill"><strong>${escapeHtml(b.part)}</strong>${escapeHtml(b.zh)}</span>`).join('')}
+          </div>`
+        : '';
+
+      const feedbackAnswerText = cur.direction === 'reply' && cur.correctReply
+        ? `${cur.correctReply.chat}（${cur.correctReply.zh}）`
+        : `${displayChat(cur.phrase)} → ${cur.phrase.zh}`;
+
       const feedbackHtml = answered ? `
         <div class="quiz-feedback">
           <div class="quiz-feedback-title ${isRight ? 'is-ok' : 'is-bad'}">
-            ${isRight ? '答对啦！连击 +1' : `差点！正确答案是：${escapeHtml(cur.phrase.chat)} → ${escapeHtml(cur.phrase.zh)}`}
+            ${isRight ? '答对啦！连击 +1' : `差点！更合适的答案是：${escapeHtml(feedbackAnswerText)}`}
           </div>
           <div class="daily-homo">读：${escapeHtml(cur.phrase.homophone)}${cur.phrase.note ? ` · ${escapeHtml(cur.phrase.note)}` : ''}</div>
+          ${breakdownHtml}
           <div class="quiz-feedback-actions">
             <button class="btn btn-primary" id="quizNextBtn" type="button">下一题 →</button>
-            <button class="copy-btn" data-copy="${escapeHtml(cur.phrase.chat)}" type="button">复制网聊体</button>
+            <button class="copy-btn" data-copy="${escapeHtml(cur.direction === 'reply' && cur.correctReply ? cur.correctReply.chat : displayChat(cur.phrase))}" data-copy-label="${escapeHtml(cur.direction === 'reply' && cur.correctReply ? cur.correctReply.zh : cur.phrase.zh)}" type="button">复制网聊体</button>
           </div>
         </div>
       ` : '';
 
       stage.innerHTML = `
         <div class="quiz-prompt-label">${escapeHtml(cur.promptLabel)}</div>
-        <div class="quiz-prompt">${escapeHtml(cur.prompt)}</div>
+        <div class="quiz-prompt">${escapeHtml(cur.direction === 'chat_to_zh' || cur.direction === 'reply' ? displayChat(cur.phrase) : cur.prompt)}</div>
         <div class="quiz-prompt-hint">${escapeHtml(cur.promptHint || '')}</div>
         <div class="quiz-options">${optionsHtml}</div>
         ${feedbackHtml}
       `;
     }
 
-    // 5. Mistake book
     document.getElementById('mistakeCountText').textContent = `${mistakeIds.length} 条`;
     const mWrap = document.getElementById('mistakeList');
     const mistakePhrases = mistakeIds
@@ -545,19 +615,22 @@
     if (!mistakePhrases.length) {
       mWrap.innerHTML = `<div class="empty-state" style="padding:18px 12px;">暂时没有错题，保持住！</div>`;
     } else {
-      mWrap.innerHTML = mistakePhrases.map((p) => `
-        <div class="mistake-row">
-          <div>
-            <div class="mistake-chat">${escapeHtml(p.chat)}</div>
-            <div class="mistake-sub">${escapeHtml(p.zh)} · 读：${escapeHtml(p.homophone)}</div>
+      mWrap.innerHTML = mistakePhrases.map((p) => {
+        const chatShown = displayChat(p);
+        return `
+          <div class="mistake-row">
+            <div>
+              <div class="mistake-chat">${escapeHtml(chatShown)}</div>
+              <div class="mistake-sub">${escapeHtml(p.zh)} · 读：${escapeHtml(p.homophone)}</div>
+            </div>
+            <div class="mistake-actions">
+              <button class="link-btn" data-practice-id="${escapeHtml(p.id)}" type="button">练这题</button>
+              <button class="link-btn" data-clear-mistake="${escapeHtml(p.id)}" type="button">已掌握</button>
+              <button class="copy-btn" data-copy="${escapeHtml(chatShown)}" data-copy-label="${escapeHtml(p.zh)}" type="button">复制</button>
+            </div>
           </div>
-          <div class="mistake-actions">
-            <button class="link-btn" data-practice-id="${escapeHtml(p.id)}" type="button">练这题</button>
-            <button class="link-btn" data-clear-mistake="${escapeHtml(p.id)}" type="button">已掌握</button>
-            <button class="copy-btn" data-copy="${escapeHtml(p.chat)}" type="button">复制</button>
-          </div>
-        </div>
-      `).join('');
+        `;
+      }).join('');
     }
   }
 
@@ -572,6 +645,7 @@
       <div class="stat-box"><div class="stat-num">${customList.length}</div><div class="stat-lbl">我新增的</div></div>
       <div class="stat-box"><div class="stat-num">${overrideCount}</div><div class="stat-lbl">我改写拼法</div></div>
     `;
+    document.getElementById('lastBackupText').textContent = `上次备份：${formatBackupTime(state.store.lastBackupAt)}`;
 
     const mine = Store.getMergedPhrases(SEED.phrases, state.store)
       .filter((p) => p.source === 'user' || p.isOverridden);
@@ -584,7 +658,7 @@
     wrap.innerHTML = mine.map((p) => renderPhraseCard(p, { alwaysExpand: true })).join('');
   }
 
-  // ==================== Modal: Add / Edit ====================
+  // ==================== Modals ====================
   function populateCategorySelect() {
     const sel = document.getElementById('formCategory');
     sel.innerHTML = SEED.categories
@@ -606,13 +680,13 @@
     document.getElementById('formSource').value = isEdit ? phrase.source : 'user';
     document.getElementById('formZh').value = isEdit ? (phrase.zh || '') : ((preset && preset.zh) || '');
     document.getElementById('formChat').value = isEdit ? (phrase.chat || '') : ((preset && preset.chat) || '');
-    document.getElementById('formHomo').value = isEdit ? (phrase.homophone || '') : '';
+    document.getElementById('formHomo').value = isEdit ? (phrase.homophone || '') : ((preset && preset.homophone) || '');
     document.getElementById('formCategory').value = isEdit ? (phrase.category || 'daily') : 'daily';
     document.getElementById('formRegister').value = isEdit ? (phrase.register || 'daily') : 'daily';
     document.getElementById('formAliases').value = isEdit ? (phrase.zhAliases || []).join(', ') : '';
     document.getElementById('formVariants').value = isEdit ? (phrase.chatVariants || []).join(', ') : '';
     document.getElementById('formLiteral').value = isEdit ? (phrase.literal || '') : '';
-    document.getElementById('formNote').value = isEdit ? (phrase.note || '') : '';
+    document.getElementById('formNote').value = isEdit ? (phrase.note || '') : ((preset && preset.note) || '');
 
     document.getElementById('phraseModal').hidden = false;
   }
@@ -663,39 +737,104 @@
     if (state.activeTab === 'custom') renderCustomTab();
   }
 
+  function runBackupImport(jsonText, mode) {
+    const res = Store.importBackup(state.store, jsonText, mode);
+    state.store = res.store;
+    const s = res.summary;
+    showToast(`恢复成功：自建 ${s.custom} 条 · 改写 ${s.overrides} 条 · 收藏 ${s.favorites} 条`, 2600);
+    renderCustomTab();
+    renderSearchTab();
+  }
+
+  function syncSpellStyleUI() {
+    document.querySelectorAll('#spellStyleChips [data-style]').forEach((btn) => {
+      btn.classList.toggle('is-active', btn.dataset.style === state.store.spellStyle);
+    });
+  }
+
   // ==================== Event Binding ====================
+  let searchDebounceTimer = null;
+
   function bindEvents() {
-    // Nav tabs
     document.querySelectorAll('[data-tab]').forEach((btn) => {
       btn.addEventListener('click', () => switchTab(btn.dataset.tab));
     });
 
-    // Search input
     const searchInput = document.getElementById('searchInput');
     const clearBtn = document.getElementById('clearSearchBtn');
     searchInput.addEventListener('input', () => {
       state.query = searchInput.value;
+      state.displayLimit = PAGE_SIZE;
       clearBtn.hidden = !state.query;
-      renderSearchTab();
+      if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
+      searchDebounceTimer = setTimeout(renderSearchTab, 90);
+    });
+    searchInput.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' && state.lastTopResultChat) {
+        ev.preventDefault();
+        copyText(state.lastTopResultChat, state.lastTopResultZh);
+      }
     });
     clearBtn.addEventListener('click', () => {
       searchInput.value = '';
       state.query = '';
+      state.displayLimit = PAGE_SIZE;
       clearBtn.hidden = true;
       searchInput.focus();
       renderSearchTab();
     });
 
-    // Category chips
+    // Global PC keyboard shortcuts
+    document.addEventListener('keydown', (ev) => {
+      const tag = (document.activeElement && document.activeElement.tagName) || '';
+      const inField = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+
+      if (ev.key === 'Escape') {
+        const modals = ['phraseModal', 'helpModal', 'importModal'];
+        for (const mid of modals) {
+          const el = document.getElementById(mid);
+          if (el && !el.hidden) {
+            el.hidden = true;
+            return;
+          }
+        }
+        if (state.activeTab === 'search' && state.query) {
+          searchInput.value = '';
+          state.query = '';
+          clearBtn.hidden = true;
+          renderSearchTab();
+        }
+        return;
+      }
+
+      if (ev.key === '/' && !inField && state.activeTab === 'search') {
+        ev.preventDefault();
+        searchInput.focus();
+      }
+    });
+
     document.getElementById('categoryChips').addEventListener('click', (ev) => {
       const btn = ev.target.closest('[data-cat]');
       if (!btn) return;
       state.category = btn.dataset.cat;
+      state.displayLimit = PAGE_SIZE;
       renderSearchTab();
     });
 
-    // Global delegated clicks (copy, card expand, edit, delete, jump)
     document.body.addEventListener('click', (ev) => {
+      if (ev.target.closest('#clearRecentBtn')) {
+        Store.clearRecentCopies(state.store);
+        renderRecentCopies();
+        showToast('已清空最近复制');
+        return;
+      }
+
+      if (ev.target.closest('#loadMoreBtn')) {
+        state.displayLimit += PAGE_SIZE;
+        renderSearchTab();
+        return;
+      }
+
       const favBtn = ev.target.closest('[data-fav]');
       if (favBtn) {
         ev.stopPropagation();
@@ -713,7 +852,6 @@
         const pid = dailyMarkBtn.dataset.dailyId;
         const known = dailyMarkBtn.dataset.dailyMark === 'known';
         Store.markDailyChecked(state.store, Quiz.todayKey(), pid, known);
-        state.quiz.dailyStatus[pid] = known ? 'known' : 'review';
         state.quiz.revealedDailyIds.add(pid);
         showToast(known ? '棒！已标记秒懂' : '已收入错题本，待会再刷');
         renderQuizTab();
@@ -734,7 +872,10 @@
         const picked = qOptBtn.dataset.qopt;
         state.quiz.selectedId = picked;
         const ok = picked === state.quiz.current.correctId;
-        Store.recordQuizResult(state.store, state.quiz.current.correctId, ok);
+        const nextQ = Store.recordQuizResult(state.store, state.quiz.current.phrase.id, ok);
+        if (ok && nextQ.streak > 0 && nextQ.streak % 5 === 0) {
+          showToast(`太猛了！已经连对 ${nextQ.streak} 题！`, 2400);
+        }
         renderQuizTab();
         return;
       }
@@ -764,7 +905,7 @@
       const copyBtn = ev.target.closest('[data-copy]');
       if (copyBtn) {
         ev.stopPropagation();
-        copyText(copyBtn.dataset.copy);
+        copyText(copyBtn.dataset.copy, copyBtn.dataset.copyLabel || '');
         return;
       }
 
@@ -819,7 +960,6 @@
     document.getElementById('refreshDailyBtn').addEventListener('click', () => {
       Store.refreshDailyBox(state.store, Quiz.todayKey());
       state.quiz.revealedDailyIds = new Set();
-      state.quiz.dailyStatus = {};
       showToast('已为你换一批 5 词盲盒');
       renderQuizTab();
     });
@@ -842,8 +982,31 @@
       ensureQuizQuestion(true);
       renderQuizTab();
     });
+    document.getElementById('quizVulgarChk').addEventListener('change', (ev) => {
+      state.store.quizIncludeVulgar = ev.target.checked;
+      Store.saveStore(state.store);
+      ensureQuizQuestion(true);
+      renderQuizTab();
+    });
+    document.getElementById('resetQuizStatsBtn').addEventListener('click', () => {
+      if (!confirm('确定重置连击、正确率和错题本统计吗？（不会影响你的词库和收藏）')) return;
+      Store.resetQuizStats(state.store);
+      state.quiz.current = null;
+      state.quiz.selectedId = null;
+      showToast('已重置测验统计');
+      renderQuizTab();
+    });
 
     // Builder controls
+    document.getElementById('saveBuilderBtn').addEventListener('click', () => {
+      if (!state.builder.lastOut) return;
+      const o = state.builder.lastOut;
+      openPhraseModal(null, { zh: o.zh, chat: o.chat, homophone: o.homophone, note: '来自积木拼句' });
+    });
+    document.getElementById('toggleMiniTableBtn').addEventListener('click', () => {
+      state.builder.showMiniTable = !state.builder.showMiniTable;
+      renderBuilderTab();
+    });
     document.getElementById('verbChips').addEventListener('click', (ev) => {
       const btn = ev.target.closest('[data-verb]');
       if (!btn) return;
@@ -910,7 +1073,42 @@
       a.click();
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
-      showToast('已导出 JSON 备份文件');
+      renderCustomTab();
+      showToast('已导出 JSON 文件');
+    });
+
+    document.getElementById('copyBackupBtn').addEventListener('click', () => {
+      const json = Store.exportBackup(state.store);
+      copyText(json, '', true);
+      renderCustomTab();
+      showToast('已复制备份 JSON 文本，可存到备忘录', 2400);
+    });
+
+    const importModal = document.getElementById('importModal');
+    const closeImportModal = () => { importModal.hidden = true; };
+    document.getElementById('pasteImportBtn').addEventListener('click', () => {
+      document.getElementById('importJsonArea').value = '';
+      importModal.hidden = false;
+    });
+    document.getElementById('closeImportModalBtn').addEventListener('click', closeImportModal);
+    document.getElementById('cancelImportBtn').addEventListener('click', closeImportModal);
+    importModal.addEventListener('click', (ev) => {
+      if (ev.target === importModal) closeImportModal();
+    });
+    document.getElementById('confirmImportBtn').addEventListener('click', () => {
+      const txt = document.getElementById('importJsonArea').value.trim();
+      const mode = document.getElementById('importModeSelect').value;
+      if (!txt) {
+        showToast('请先粘贴备份内容');
+        return;
+      }
+      if (mode === 'replace' && !confirm('完全覆盖会替换当前所有自建词条、收藏与测验进度，确定吗？')) return;
+      try {
+        runBackupImport(txt, mode);
+        closeImportModal();
+      } catch (e) {
+        showToast('恢复失败：JSON 格式不对');
+      }
     });
 
     const fileInput = document.getElementById('importFileInput');
@@ -921,12 +1119,11 @@
       const reader = new FileReader();
       reader.onload = () => {
         try {
-          const replace = confirm('点「确定」合并到现有词库，点「取消」请先检查备份。\n要继续合并导入吗？');
-          if (!replace) return;
-          state.store = Store.importBackup(state.store, String(reader.result || ''), 'merge');
-          showToast('备份已合并导入');
-          renderCustomTab();
-          renderSearchTab();
+          const mode = confirm('点「确定」合并到现有词库（推荐），点「取消」改选是否完全覆盖？')
+            ? 'merge'
+            : (confirm('确定要「完全覆盖」现有词库和进度吗？点「取消」放弃导入。') ? 'replace' : null);
+          if (!mode) return;
+          runBackupImport(String(reader.result || ''), mode);
         } catch (err) {
           showToast('导入失败：JSON 文件格式不对');
         } finally {
@@ -941,6 +1138,7 @@
     const devChk = document.getElementById('devModeChk');
     document.getElementById('openHelpBtn').addEventListener('click', () => {
       devChk.checked = !!state.store.showDevFields;
+      syncSpellStyleUI();
       helpModal.hidden = false;
     });
     document.getElementById('closeHelpModalBtn').addEventListener('click', () => {
@@ -951,6 +1149,18 @@
     });
     document.getElementById('phraseModal').addEventListener('click', (ev) => {
       if (ev.target === document.getElementById('phraseModal')) closePhraseModal();
+    });
+
+    document.getElementById('spellStyleChips').addEventListener('click', (ev) => {
+      const btn = ev.target.closest('[data-style]');
+      if (!btn) return;
+      state.store.spellStyle = btn.dataset.style;
+      Store.saveStore(state.store);
+      syncSpellStyleUI();
+      renderSearchTab();
+      renderBuilderTab();
+      if (state.activeTab === 'quiz') renderQuizTab();
+      showToast(`已切换为：${btn.textContent}`);
     });
 
     devChk.addEventListener('change', () => {
@@ -968,7 +1178,6 @@
       state.quiz.current = null;
       state.quiz.selectedId = null;
       state.quiz.revealedDailyIds = new Set();
-      state.quiz.dailyStatus = {};
       helpModal.hidden = true;
       renderSearchTab();
       renderBuilderTab();
@@ -979,11 +1188,47 @@
   }
 
   function registerSW() {
-    if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
-      window.addEventListener('load', () => {
-        navigator.serviceWorker.register('./sw.js').catch(() => {});
+    if (!('serviceWorker' in navigator) || !location.protocol.startsWith('http')) return;
+    const banner = document.getElementById('updateBanner');
+    const reloadBtn = document.getElementById('reloadAppBtn');
+    let waitingWorker = null;
+
+    const showUpdate = (worker) => {
+      waitingWorker = worker;
+      if (banner) banner.hidden = false;
+    };
+
+    if (reloadBtn) {
+      reloadBtn.addEventListener('click', () => {
+        if (waitingWorker) {
+          waitingWorker.postMessage({ type: 'SKIP_WAITING' });
+        } else {
+          window.location.reload();
+        }
       });
     }
+
+    let refreshing = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (refreshing) return;
+      refreshing = true;
+      window.location.reload();
+    });
+
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('./sw.js').then((reg) => {
+        if (reg.waiting) showUpdate(reg.waiting);
+        reg.addEventListener('updatefound', () => {
+          const nw = reg.installing;
+          if (!nw) return;
+          nw.addEventListener('statechange', () => {
+            if (nw.state === 'installed' && navigator.serviceWorker.controller) {
+              showUpdate(nw);
+            }
+          });
+        });
+      }).catch(() => {});
+    });
   }
 
   bindEvents();

@@ -55,8 +55,10 @@
           </div>
           <div class="search-meta">
             <span id="modeBadge" class="mode-pill">自动识别：中文 / 网聊体</span>
+            <span class="kbd-hint">快捷键：/ 搜 · Enter 复制首条 · Esc 清空</span>
             <span id="resultCount" class="count-text"></span>
           </div>
+          <div id="recentCopiesArea"></div>
           <div id="categoryChips" class="chip-scroll" role="tablist" aria-label="场景分类"></div>
         </div>
 
@@ -73,11 +75,18 @@
               <div class="builder-label">拼出的网聊体（可直接发微信）</div>
               <div id="builderChatOut" class="builder-chat">—</div>
             </div>
-            <button id="copyBuilderBtn" class="copy-btn copy-btn-primary" type="button">复制</button>
+            <div class="builder-top-btns">
+              <button id="saveBuilderBtn" class="copy-btn" type="button">存词库</button>
+              <button id="copyBuilderBtn" class="copy-btn copy-btn-primary" type="button">复制</button>
+            </div>
           </div>
           <div id="builderHomoOut" class="card-homo"></div>
           <div id="builderZhOut" class="builder-zh"></div>
           <div id="builderNotes" class="builder-notes"></div>
+          <div class="builder-table-toggle-row">
+            <button id="toggleMiniTableBtn" class="link-btn" type="button">展开 4 人称速览表 ▾</button>
+          </div>
+          <div id="builderMiniTable" class="mini-table" hidden></div>
           <div id="builderDevOut" class="dev-line" hidden></div>
         </div>
 
@@ -156,12 +165,20 @@
               <button class="chip is-active" data-qdir="mixed" type="button">混合出题</button>
               <button class="chip" data-qdir="chat_to_zh" type="button">看网聊猜中文</button>
               <button class="chip" data-qdir="zh_to_chat" type="button">看中文选网聊</button>
+              <button class="chip" data-qdir="reply" type="button">对话接龙</button>
             </div>
             <div class="chip-wrap" id="quizScopeChips">
               <button class="chip is-active" data-qscope="all" type="button">全部词条</button>
               <button class="chip" data-qscope="mistakes" type="button">只刷错题</button>
               <button class="chip" data-qscope="fav" type="button">只刷收藏</button>
               <select id="quizCatSelect" class="quiz-select" aria-label="按场景出题"></select>
+            </div>
+            <div class="quiz-extra-row">
+              <label class="inline-switch">
+                <input id="quizVulgarChk" type="checkbox" />
+                <span>包含损友/粗口梗</span>
+              </label>
+              <button id="resetQuizStatsBtn" class="link-btn link-btn-danger" type="button">重置测验统计</button>
             </div>
           </div>
 
@@ -183,13 +200,15 @@
 
         <div class="custom-actions">
           <button id="openAddModalBtn" class="btn btn-primary" type="button">+ 添加新表达</button>
-          <button id="exportBackupBtn" class="btn btn-secondary" type="button">导出 JSON 备份</button>
-          <button id="importBackupBtn" class="btn btn-secondary" type="button">导入备份</button>
+          <button id="exportBackupBtn" class="btn btn-secondary" type="button">导出 JSON 文件</button>
+          <button id="copyBackupBtn" class="btn btn-secondary" type="button">复制备份文本</button>
+          <button id="importBackupBtn" class="btn btn-secondary" type="button">导入文件</button>
+          <button id="pasteImportBtn" class="btn btn-secondary" type="button">粘贴文本恢复</button>
           <input id="importFileInput" type="file" accept=".json,application/json" hidden />
         </div>
 
         <p class="backup-note">
-          提示：在 iPhone Safari「添加到主屏幕」后可断网使用；为防手机存储紧张清理缓存，建议每次攒了不少新词后点一次「导出 JSON 备份」。
+          <span id="lastBackupText">上次备份：从未备份</span> · 在 iPhone 上用「复制备份文本」存进备忘录最省心，免折腾文件下载。
         </p>
 
         <div id="customList" class="card-list"></div>
@@ -312,6 +331,15 @@
           <p>首次联网用 Safari 打开部署后的网址 → 点底部「分享」→ <strong>「添加到主屏幕」</strong>，之后开飞行模式也能秒开。</p>
         </div>
         <div class="help-block settings-row">
+          <div style="font-weight:600;margin-bottom:6px;font-size:13px;">拼写风格偏好</div>
+          <div class="chip-wrap" id="spellStyleChips">
+            <button class="chip is-active" data-style="bek" type="button">自然口语（默认 bek）</button>
+            <button class="chip" data-style="strong" type="button">强拼音流（全 a）</button>
+            <button class="chip" data-style="standard" type="button">偏标准（保留更多 e）</button>
+          </div>
+          <p style="font-size:12px;margin-top:6px;">仅影响默认展示与复制，反向破译始终全风格兼容。</p>
+        </div>
+        <div class="help-block settings-row">
           <label class="inline-switch">
             <input id="devModeChk" type="checkbox" />
             <span>开发者视图（默认关闭，开启后在卡片底部显示底层标准拼写）</span>
@@ -324,11 +352,47 @@
     </div>
   </div>
 
+  <!-- Paste / Import Backup Modal -->
+  <div id="importModal" class="modal-backdrop" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="importModalTitle">
+      <div class="modal-head">
+        <h2 id="importModalTitle">粘贴备份文本恢复</h2>
+        <button id="closeImportModalBtn" class="icon-btn" type="button" aria-label="关闭">×</button>
+      </div>
+      <div class="form-stack">
+        <label class="field">
+          <span>把之前导出的 JSON 备份粘贴到这里</span>
+          <textarea id="importJsonArea" rows="6" placeholder='{"app":"uyghur-chat-pwa", ...}'></textarea>
+        </label>
+        <div class="field-row">
+          <label class="field">
+            <span>导入方式</span>
+            <select id="importModeSelect">
+              <option value="merge">合并到现有词库（推荐）</option>
+              <option value="replace">完全覆盖现有词库</option>
+            </select>
+          </label>
+        </div>
+        <div class="modal-actions">
+          <button id="cancelImportBtn" class="btn btn-secondary" type="button">取消</button>
+          <button id="confirmImportBtn" class="btn btn-primary" type="button">开始恢复</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Update Banner -->
+  <div id="updateBanner" class="update-banner" hidden>
+    <span>发现新版本，刷新即可用上最新词库与修复</span>
+    <button id="reloadAppBtn" class="btn btn-primary" type="button">立即刷新</button>
+  </div>
+
   <!-- Toast -->
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
   <script src="data/seed-data.js"></script>
   <script src="data/seed-v2.js"></script>
+  <script src="data/seed-v3.js"></script>
   <script src="engine/translit.js"></script>
   <script src="engine/conjugator.js"></script>
   <script src="engine/search.js"></script>

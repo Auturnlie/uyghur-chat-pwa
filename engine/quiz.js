@@ -52,7 +52,6 @@
 
     const chosen = [];
     const seenCats = new Set();
-    // Pass 1: maximize scene diversity
     for (const p of mixed) {
       if (chosen.length >= n) break;
       if (!seenCats.has(p.category)) {
@@ -60,53 +59,114 @@
         seenCats.add(p.category);
       }
     }
-    // Pass 2: top up if fewer categories than count
     for (const p of mixed) {
       if (chosen.length >= n) break;
-      if (!chosen.some((c) => c.id === p.id)) {
-        chosen.push(p);
-      }
+      if (!chosen.some((c) => c.id === p.id)) chosen.push(p);
     }
     return chosen;
+  }
+
+  function buildReplyQuestion(allPhrases, pool, opts, rng) {
+    const withReplies = pool.filter((p) => p.replies && p.replies.length > 0);
+    if (!withReplies.length) return null;
+
+    let candidates = withReplies;
+    if (opts.excludeId && withReplies.length >= 2) {
+      candidates = withReplies.filter((p) => p.id !== opts.excludeId);
+    }
+    const target = opts.targetId
+      ? withReplies.find((p) => p.id === opts.targetId) || candidates[0]
+      : candidates[Math.floor(rng() * candidates.length)];
+
+    const correctReply = target.replies[Math.floor(rng() * target.replies.length)];
+    const seenChats = new Set([String(correctReply.chat || '').toLowerCase()]);
+
+    // Gather distractor replies from other phrases
+    const distractorReplies = [];
+    const otherPhrases = shuffle((allPhrases || []).filter((p) => p.id !== target.id && p.replies && p.replies.length), rng);
+    for (const op of otherPhrases) {
+      if (distractorReplies.length >= 3) break;
+      const r = op.replies[Math.floor(rng() * op.replies.length)];
+      const key = String(r.chat || '').toLowerCase();
+      if (!key || seenChats.has(key)) continue;
+      seenChats.add(key);
+      distractorReplies.push(r);
+    }
+    if (distractorReplies.length < 3) return null;
+
+    const options = shuffle([
+      { id: `${target.id}__ok`, label: correctReply.chat, sub: `${correctReply.zh}${correctReply.homophone ? ` · 读：${correctReply.homophone}` : ''}`, isCorrect: true },
+      ...distractorReplies.map((r, i) => ({
+        id: `${target.id}__no_${i}`,
+        label: r.chat,
+        sub: `${r.zh}${r.homophone ? ` · 读：${r.homophone}` : ''}`,
+        isCorrect: false
+      }))
+    ], rng);
+
+    return {
+      phrase: target,
+      direction: 'reply',
+      correctReply,
+      prompt: target.chat,
+      promptHint: `意思：${target.zh} · 读：${target.homophone}`,
+      promptLabel: '对话接龙：朋友发来这句，选最自然的回复！',
+      options,
+      correctId: `${target.id}__ok`
+    };
   }
 
   function buildQuizQuestion(allPhrases, opts) {
     const options = opts || {};
     const scope = options.scope || 'all';
     const directionMode = options.direction || 'mixed';
+    const includeVulgar = !!options.includeVulgar;
+    const targetId = options.targetId || '';
     const mistakeSet = new Set(options.mistakeIds || []);
     const favSet = new Set(options.favoriteIds || []);
     const excludeId = options.excludeId || '';
     const rng = options.rng || Math.random;
 
-    let pool = (allPhrases || []).slice();
-    if (scope === 'mistakes') {
-      pool = pool.filter((p) => mistakeSet.has(p.id));
+    const basePool = includeVulgar
+      ? (allPhrases || []).slice()
+      : (allPhrases || []).filter((p) => p.register !== 'vulgar_friends_only');
+
+    let pool = basePool.length ? basePool : (allPhrases || []).slice();
+    if (targetId) {
+      const hit = (allPhrases || []).find((p) => p.id === targetId);
+      if (!hit) return null;
+      pool = [hit];
+    } else if (scope === 'mistakes') {
+      pool = (allPhrases || []).filter((p) => mistakeSet.has(p.id));
     } else if (scope === 'fav') {
-      pool = pool.filter((p) => favSet.has(p.id));
+      pool = (allPhrases || []).filter((p) => favSet.has(p.id));
     } else if (scope !== 'all') {
       pool = pool.filter((p) => p.category === scope);
     }
 
     if (!pool.length) return null;
 
-    // Avoid repeating the exact same card twice in a row when pool >= 2
+    if (directionMode === 'reply') {
+      const rq = buildReplyQuestion(allPhrases, pool, { excludeId, targetId }, rng);
+      if (rq) return rq;
+    }
+
     let candidates = pool;
-    if (excludeId && pool.length >= 2) {
+    if (!targetId && excludeId && pool.length >= 2) {
       candidates = pool.filter((p) => p.id !== excludeId);
     }
     const target = candidates[Math.floor(rng() * candidates.length)];
 
     const direction = directionMode === 'mixed'
       ? (rng() < 0.5 ? 'chat_to_zh' : 'zh_to_chat')
-      : directionMode;
+      : (directionMode === 'reply' ? 'chat_to_zh' : directionMode);
 
-    // Pick 3 distractors: prioritize same category, avoid duplicate display label
     const seenLabels = new Set([direction === 'chat_to_zh' ? target.zh : target.chat.toLowerCase()]);
     const distractors = [];
 
-    const sameCat = shuffle((allPhrases || []).filter((p) => p.id !== target.id && p.category === target.category), rng);
-    const otherCat = shuffle((allPhrases || []).filter((p) => p.id !== target.id && p.category !== target.category), rng);
+    const distractorSource = includeVulgar ? (allPhrases || []) : basePool;
+    const sameCat = shuffle(distractorSource.filter((p) => p.id !== target.id && p.category === target.category), rng);
+    const otherCat = shuffle(distractorSource.filter((p) => p.id !== target.id && p.category !== target.category), rng);
 
     for (const p of [...sameCat, ...otherCat]) {
       if (distractors.length >= 3) break;
@@ -138,6 +198,7 @@
     todayKey,
     hashString,
     mulberry32,
+    shuffle,
     pickDailyBox,
     buildQuizQuestion
   };
